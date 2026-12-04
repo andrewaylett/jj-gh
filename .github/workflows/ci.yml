@@ -23,7 +23,7 @@ jobs:
       with:
         persist-credentials: false
     - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-    - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
+    - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
     - run: mbx fmt --check
     - run: mbx clippy --all-targets -- -D warnings
     - run: mbx test
