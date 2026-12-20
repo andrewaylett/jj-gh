@@ -1,8 +1,8 @@
 use anyhow::{Result, bail};
 
 use super::{Ctx, paint, sync};
-use crate::github::{MergeOutcome, PrState, PullRequest};
-use crate::stack::Segment;
+use crate::github::{Client, MergeOutcome, PrState, PullRequest};
+use crate::stack::{self, Segment};
 
 pub struct Args {
     pub revset: Option<String>,
@@ -48,7 +48,7 @@ fn problems(pr: &PullRequest, segment: &Segment) -> Vec<String> {
 }
 
 /// Merge the bottom PR of the stack (or, with `all`, as many as are ready, bottom first),
-/// then restack what's left.
+/// then restack what's left. An octopus has several stacks; each is merged on its own.
 pub fn run(ctx: &Ctx, args: &Args) -> Result<()> {
     let client = ctx.client()?;
     let default_branch = client.default_branch()?;
@@ -58,6 +58,41 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<()> {
     }
     let method = choose_method(args.method.as_deref(), &client.allowed_merge_methods()?)?;
 
+    let mut merged_any = false;
+    let mut enqueued_any = false;
+    let mut first_error = None;
+    for chain in stack::chains(&segments) {
+        match merge_chain(&client, &segments[chain], args, &method) {
+            Ok(MergeOutcome::Merged) => merged_any = true,
+            Ok(MergeOutcome::Enqueued) => enqueued_any = true,
+            Err(e) => {
+                println!("{} {e:#}", paint("33", "skipping:"));
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if !merged_any && !enqueued_any {
+        return Err(first_error.expect("at least one stack was tried"));
+    }
+    if !merged_any {
+        return Ok(());
+    }
+    sync::run(
+        ctx,
+        &sync::Args {
+            revset: args.revset.clone(),
+            submit: args.submit,
+        },
+    )
+}
+
+/// Merge what's ready of one linear stack. Says whether it landed or was queued.
+fn merge_chain(
+    client: &Client,
+    segments: &[Segment],
+    args: &Args,
+    method: &str,
+) -> Result<MergeOutcome> {
     // Only submitted segments can have PRs, and they come first.
     let limit = if args.all { segments.len() } else { 1 };
     let submitted: Vec<String> = segments
@@ -117,22 +152,14 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<()> {
     for pr in &ready {
         println!("Merging #{} {} ({method})", pr.number, pr.title);
     }
-    match client.merge_pull_request(top.number, &method, &top.head_ref_oid)? {
-        MergeOutcome::Enqueued => {
-            println!(
-                "#{} was added to the merge queue; run `jj-gh sync` once it lands",
-                top.number
-            );
-            Ok(())
-        }
-        MergeOutcome::Merged => sync::run(
-            ctx,
-            &sync::Args {
-                revset: args.revset.clone(),
-                submit: args.submit,
-            },
-        ),
+    let outcome = client.merge_pull_request(top.number, method, &top.head_ref_oid)?;
+    if outcome == MergeOutcome::Enqueued {
+        println!(
+            "#{} was added to the merge queue; run `jj-gh sync` once it lands",
+            top.number
+        );
     }
+    Ok(outcome)
 }
 
 /// The PR for `segment` if it's fit to merge, otherwise the reason it isn't.
