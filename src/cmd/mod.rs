@@ -121,17 +121,28 @@ impl Ctx {
                 .collect();
             names.sort();
             names.dedup();
+            // An octopus merge has a stack for each of its parents, so collect
+            // every stack found, not just the first.
+            let mut seen: Vec<u64> = Vec::new();
+            let mut heads = Vec::new();
+            // PRs that aren't in a native stack, for an octopus whose other
+            // parents are.
+            let mut lone = Vec::new();
             for pr in client.pull_requests_for(&names)?.into_iter().flatten() {
-                if pr.state != PrState::Open {
+                if pr.state != PrState::Open || seen.contains(&pr.number) {
                     continue;
                 }
                 let Some(found) = client.stack_containing(pr.number)? else {
+                    lone.push(pr.head_ref_name);
                     continue;
                 };
-                let mut heads = Vec::new();
-                for n in found.open {
+                for &n in &found.open {
                     heads.push(client.pull_request(n)?.head_ref_name);
                 }
+                seen.extend(found.open);
+            }
+            if !heads.is_empty() {
+                heads.extend(lone);
                 let marks = heads
                     .iter()
                     .map(|h| format!("present(bookmarks(exact:{}))", serde_json::json!(h)))

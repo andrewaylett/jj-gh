@@ -2,7 +2,7 @@ use anyhow::Result;
 
 use super::{Ctx, paint};
 use crate::github::{PrState, PullRequest};
-use crate::stack::Segment;
+use crate::stack::{self, Segment};
 
 pub fn run(ctx: &Ctx, revset: Option<&str>) -> Result<()> {
     let client = ctx.client()?;
@@ -30,16 +30,15 @@ pub fn run(ctx: &Ctx, revset: Option<&str>) -> Result<()> {
         })
         .collect();
 
-    // Newest on top, like `jj log`.
-    for i in (0..segments.len()).rev() {
-        let expected_base = if i == 0 {
-            &default_branch
-        } else {
-            &segments[i - 1].bookmark
-        };
-        print_segment(&segments[i], prs[i].as_ref(), expected_base);
+    // Newest on top, like `jj log`. An octopus is several stacks, each of which
+    // gets its own run down to trunk.
+    for chain in stack::chains(&segments) {
+        for i in chain.rev() {
+            let expected_base = stack::base_name(&segments, i, &default_branch);
+            print_segment(&segments[i], prs[i].as_ref(), expected_base);
+        }
+        println!("{} {}", paint("36", "◆"), default_branch);
     }
-    println!("{} {}", paint("36", "◆"), default_branch);
     Ok(())
 }
 

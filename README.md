@@ -98,6 +98,16 @@ head change's description, without a closing block made up entirely of
 
 The stack has to be a single linear chain of described, conflict-free changes.
 
+### Octopus merges
+
+If the revision set ends in a merge commit (`jj new a b c`, with or without a description), it's
+treated as an octopus: the merge itself never gets a PR, and each of its parents is handled as
+its own stack down to trunk. `status`, `submit`, `merge` and `sync` then work on every stack in
+turn, and each stack is registered as its own native GitHub stack. A merge anywhere other than the
+head, or two branches that share an unmerged ancestor, still isn't supported; pick the branches
+with `-r`. A described, non-empty working copy sitting on top of the merge counts as part of the
+stack, so it's rejected too.
+
 ### Other settings
 
 - `--remote NAME` / `JJ_GH_REMOTE` — the GitHub remote (default `origin`).

@@ -1,5 +1,14 @@
-//! The stack model: a linear run of jj changes above trunk, cut into
-//! segments, each of which becomes one pull request.
+//! The stack model: jj changes above trunk, cut into segments, each of which
+//! becomes one pull request.
+//!
+//! The changes are either a single linear stack, or the parents of an octopus
+//! merge sitting at the head of the revset, each of which heads a stack of its
+//! own. The merge commit is only there to keep the branches together: it never
+//! becomes a PR. Either way the result is one or more independent *chains* of
+//! segments; see [`chains`].
+
+use std::collections::HashMap;
+use std::ops::Range;
 
 use anyhow::{Result, bail};
 
@@ -19,6 +28,30 @@ pub struct Segment {
     pub new_bookmark: bool,
     /// Oldest first; the last element is the segment head.
     pub changes: Vec<Change>,
+    /// Index (in the same list) of the segment this one sits on, or `None`
+    /// when it sits on trunk.
+    pub base: Option<usize>,
+}
+
+/// The index ranges of `segments` that form one stack each, bottom first.
+/// A stack starts wherever a segment has no base. There's more than one when
+/// the changes were the parents of an octopus merge.
+pub fn chains(segments: &[Segment]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, s) in segments.iter().enumerate() {
+        match (s.base, out.last_mut()) {
+            (Some(_), Some(last)) => last.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+    }
+    out
+}
+
+/// The name of the branch a segment's PR should target.
+pub fn base_name<'a>(segments: &'a [Segment], i: usize, default_branch: &'a str) -> &'a str {
+    segments[i]
+        .base
+        .map_or(default_branch, |b| segments[b].bookmark.as_str())
 }
 
 impl Segment {
@@ -62,28 +95,76 @@ pub struct Options<'a> {
 }
 
 /// Load the changes and cut them into segments. Fails if the revset isn't a
-/// single linear chain, or if a change can't be turned into a PR.
+/// linear stack or an octopus of linear stacks, or if a change can't be
+/// turned into a PR.
 pub fn load(jj: &Jj, opts: &Options) -> Result<Vec<Segment>> {
     let changes = jj.changes(opts.revset)?;
     segment(changes, opts)
 }
 
-pub fn segment(changes: Vec<Change>, opts: &Options) -> Result<Vec<Segment>> {
-    for (i, c) in changes.iter().enumerate() {
-        match (i, c.parents.as_slice()) {
-            (0, [_]) => {}
-            (0, _) => bail!(
-                "change {} has {} parents; the stack's first change must have exactly one",
+/// Drop the merge commits at the head of the set: those with several parents
+/// and nothing above them. What's left are the octopus's branches.
+fn without_octopus_heads(changes: Vec<Change>) -> Vec<Change> {
+    let has_child: std::collections::HashSet<&str> = changes
+        .iter()
+        .flat_map(|c| c.parents.iter().map(String::as_str))
+        .collect();
+    let keep: Vec<bool> = changes
+        .iter()
+        .map(|c| c.parents.len() < 2 || has_child.contains(c.commit_id.as_str()))
+        .collect();
+    changes
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(c, keep)| keep.then_some(c))
+        .collect()
+}
+
+/// Split `changes` (oldest first) into linear runs. A change continues a run
+/// when its parent is the run's last change, and starts a new one when its
+/// parent is outside the set.
+fn split_chains(changes: Vec<Change>) -> Result<Vec<Vec<Change>>> {
+    let mut chains: Vec<Vec<Change>> = Vec::new();
+    let mut tip_of: HashMap<String, usize> = HashMap::new();
+    for c in changes {
+        let [parent] = c.parents.as_slice() else {
+            bail!(
+                "change {} has {} parents; only a merge at the head of the revset is \
+                 treated as an octopus, so pick the branches with -r",
                 c.short_id(),
                 c.parents.len()
-            ),
-            (_, [p]) if *p == changes[i - 1].commit_id => {}
-            _ => bail!(
+            );
+        };
+        match tip_of.remove(parent) {
+            Some(i) => {
+                tip_of.insert(c.commit_id.clone(), i);
+                chains[i].push(c);
+            }
+            None if chains.iter().flatten().any(|o| o.commit_id == *parent) => bail!(
                 "the revset isn't a single linear stack (problem at change {}); \
                  pick one with -r",
                 c.short_id()
             ),
+            None => {
+                tip_of.insert(c.commit_id.clone(), chains.len());
+                chains.push(vec![c]);
+            }
         }
+    }
+    Ok(chains)
+}
+
+pub fn segment(changes: Vec<Change>, opts: &Options) -> Result<Vec<Segment>> {
+    let changes = without_octopus_heads(changes);
+    let mut segments = Vec::new();
+    for chain in split_chains(changes)? {
+        segment_chain(chain, opts, &mut segments)?;
+    }
+    Ok(segments)
+}
+
+fn segment_chain(changes: Vec<Change>, opts: &Options, out: &mut Vec<Segment>) -> Result<()> {
+    for c in &changes {
         if c.conflict {
             bail!("change {} has conflicts; resolve them first", c.short_id());
         }
@@ -96,7 +177,7 @@ pub fn segment(changes: Vec<Change>, opts: &Options) -> Result<Vec<Segment>> {
         }
     }
 
-    let mut segments = Vec::new();
+    let mut below: Option<usize> = None;
     let mut pending: Vec<Change> = Vec::new();
     let n = changes.len();
     for (i, c) in changes.into_iter().enumerate() {
@@ -121,14 +202,16 @@ pub fn segment(changes: Vec<Change>, opts: &Options) -> Result<Vec<Segment>> {
                     true,
                 ),
             };
-            segments.push(Segment {
+            out.push(Segment {
                 bookmark,
                 new_bookmark,
                 changes: std::mem::take(&mut pending),
+                base: below,
             });
+            below = Some(out.len() - 1);
         }
     }
-    Ok(segments)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -202,10 +285,72 @@ mod tests {
 
     #[test]
     fn rejects_forks_and_undescribed_changes() {
-        let forked = vec![ch("a", "root", "one", &[]), ch("b", "root", "two", &[])];
+        let forked = vec![
+            ch("a", "root", "one", &[]),
+            ch("b", "a", "two", &[]),
+            ch("c", "a", "three", &[]),
+        ];
         assert!(segment(forked, &opts(false)).is_err());
         let blank = vec![ch("a", "root", "", &[])];
         assert!(segment(blank, &opts(false)).is_err());
+    }
+
+    fn merge(id: &str, parents: &[&str]) -> Change {
+        Change {
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            ..ch(id, "", "merge", &[])
+        }
+    }
+
+    #[test]
+    fn octopus_head_is_dropped_and_each_parent_is_its_own_stack() {
+        let cs = vec![
+            ch("a", "root", "one", &[]),
+            ch("b", "a", "two", &[]),
+            ch("c", "root", "three", &[]),
+            merge("m", &["b", "c"]),
+        ];
+        let segs = segment(cs, &opts(false)).unwrap();
+        // Each branch has no bookmarks, so each is a single PR for the whole run.
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].changes.len(), 2);
+        assert_eq!(segs[1].changes.len(), 1);
+        assert!(segs.iter().all(|s| s.base.is_none()));
+        assert_eq!(chains(&segs), vec![0..1, 1..2]);
+    }
+
+    #[test]
+    fn per_change_stacks_keep_their_own_bases() {
+        let cs = vec![
+            ch("a", "root", "one", &[]),
+            ch("b", "a", "two", &[]),
+            ch("c", "root", "three", &[]),
+            ch("d", "c", "four", &[]),
+            merge("m", &["b", "d", "x"]),
+        ];
+        let segs = segment(cs, &opts(true)).unwrap();
+        let bases: Vec<_> = segs.iter().map(|s| s.base).collect();
+        assert_eq!(bases, vec![None, Some(0), None, Some(2)]);
+        assert_eq!(chains(&segs), vec![0..2, 2..4]);
+        assert_eq!(base_name(&segs, 1, "main"), segs[0].bookmark);
+        assert_eq!(base_name(&segs, 2, "main"), "main");
+    }
+
+    #[test]
+    fn a_single_parent_chain_is_still_a_stack() {
+        let cs = vec![ch("a", "root", "one", &[]), ch("b", "a", "two", &[])];
+        assert_eq!(chains(&segment(cs, &opts(true)).unwrap()), vec![0..2]);
+    }
+
+    #[test]
+    fn merges_below_the_head_are_rejected() {
+        let cs = vec![
+            ch("a", "root", "one", &[]),
+            ch("b", "root", "two", &[]),
+            merge("m", &["a", "b"]),
+            ch("c", "m", "four", &[]),
+        ];
+        assert!(segment(cs, &opts(false)).is_err());
     }
 
     #[test]

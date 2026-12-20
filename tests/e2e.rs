@@ -549,17 +549,63 @@ fn finds_the_native_stack_from_mid_stack() {
 }
 
 #[test]
-fn rejects_nonlinear_and_undescribed() {
+fn rejects_forks_and_undescribed() {
     let Some(env) = setup() else { return };
     env.jj(&["describe", "-m", "x"]);
-    env.jj(&["new", "main", "-m", "y"]);
-    env.jj(&["new", "description(exact:\"x\\n\")", "@", "-m", "merge"]);
-    let out = env.gh(&["submit", "--dry-run"]);
+    env.jj(&["new", "-m", "y"]);
+    env.jj(&["new", "description(exact:\"x\\n\")", "-m", "z"]);
+    let out = env.gh(&[
+        "submit",
+        "--dry-run",
+        "-r",
+        "description(exact:\"x\\n\") | description(exact:\"y\\n\") | description(exact:\"z\\n\")",
+    ]);
     assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("linear")
-            || String::from_utf8_lossy(&out.stderr).contains("parents")
-    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("linear"));
+}
+
+/// Two independent stacks (`a`, `b1`–`b2`) joined by an octopus merge, with an
+/// empty working copy on top.
+fn octopus(env: &Env, merge_message: Option<&str>) {
+    env.change("a.txt", "Add a");
+    env.jj(&["new", "main"]);
+    env.change("b1.txt", "Add b1");
+    env.change("b2.txt", "Add b2");
+    let a = "description(exact:\"Add a\\n\")";
+    let b2 = "description(exact:\"Add b2\\n\")";
+    match merge_message {
+        Some(m) => {
+            env.jj(&["new", a, b2, "-m", m]);
+            env.jj(&["new"]);
+        }
+        None => {
+            env.jj(&["new", a, b2]);
+        }
+    }
+}
+
+#[test]
+fn octopus_submits_each_parent_stack_but_not_the_merge() {
+    for message in [Some("Merge a and b"), None] {
+        let Some(env) = setup() else { return };
+        octopus(&env, message);
+        env.gh_ok(&["submit"]);
+        let prs = env.prs();
+        let titles: Vec<&str> = prs.values().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles.len(), 3, "{titles:?}");
+        assert!(!titles.iter().any(|t| t.contains("Merge")), "{titles:?}");
+        let by_title = |t: &str| prs.values().find(|p| p.title == t).unwrap();
+        assert_eq!(by_title("Add a").base, "main");
+        assert_eq!(by_title("Add b1").base, "main");
+        assert_eq!(by_title("Add b2").base, by_title("Add b1").head);
+
+        let status = env.gh_ok(&["status"]);
+        assert!(
+            status.contains("Add a") && status.contains("Add b2"),
+            "{status}"
+        );
+        assert!(env.gh_ok(&["submit"]).contains("up to date"));
+    }
 }
 
 #[test]

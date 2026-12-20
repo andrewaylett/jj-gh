@@ -3,7 +3,7 @@ use serde_json::json;
 
 use super::{Ctx, paint};
 use crate::github::{Client, PrState, PullRequest};
-use crate::stack::Segment;
+use crate::stack::{self, Segment};
 
 pub struct Args {
     pub revset: Option<String>,
@@ -46,13 +46,7 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<()> {
         }
     }
 
-    let base_of = |i: usize| -> &str {
-        if i == 0 {
-            &default_branch
-        } else {
-            &segments[i - 1].bookmark
-        }
-    };
+    let base_of = |i: usize| stack::base_name(&segments, i, &default_branch);
 
     if args.dry_run {
         println!(
@@ -139,14 +133,18 @@ pub fn run(ctx: &Ctx, args: &Args) -> Result<()> {
         }
     }
 
-    // 3. Tell GitHub about the stack, so its own stack UI appears.
-    if numbers.len() > 1
-        && let Err(e) = sync_native_stack(&client, &numbers)
-    {
-        eprintln!(
-            "{} couldn't update GitHub's native stack: {e:#}",
-            paint("33", "warning:")
-        );
+    // 3. Tell GitHub about each stack, so its own stack UI appears. An octopus
+    // has several, which GitHub tracks separately.
+    for chain in stack::chains(&segments) {
+        let numbers = &numbers[chain];
+        if numbers.len() > 1
+            && let Err(e) = sync_native_stack(&client, numbers)
+        {
+            eprintln!(
+                "{} couldn't update GitHub's native stack: {e:#}",
+                paint("33", "warning:")
+            );
+        }
     }
     Ok(())
 }
