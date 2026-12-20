@@ -1,0 +1,4 @@
+# Rules that v3 enables by default and that we haven't adopted yet.
+rules:
+  concurrency-limits: off
+  missing-timeout: off
