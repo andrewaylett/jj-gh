@@ -31,10 +31,15 @@ repos:
   - id: editorconfig-checker
     exclude_types:
     - rust
-- repo: https://github.com/jdx/jactionlint
-  rev: v3.1.0
+- repo: local
   hooks:
-  - id: jactionlint
+  - id: arbitre
+    name: arbitre
+    # arbitre (formerly jactionlint) stopped publishing pre-commit hooks in v3.
+    entry: arbitre
+    language: python
+    additional_dependencies: [arbitre==3.1.0]
+    files: ^\.github/(workflows|actions)/.*\.ya?ml$
 - repo: https://github.com/python-jsonschema/check-jsonschema
   rev: 0.40.0
   hooks:
@@ -66,3 +71,7 @@ repos:
   - id: renovate-config-validator
     args:
     - --strict
+- repo: https://github.com/jdx/jactionlint
+  rev: v1.8.2
+  hooks:
+  - id: jactionlint
