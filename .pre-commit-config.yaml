@@ -38,7 +38,7 @@ repos:
     # arbitre (formerly jactionlint) stopped publishing pre-commit hooks in v3.
     entry: arbitre
     language: python
-    additional_dependencies: [arbitre==3.1.0]
+    additional_dependencies: [arbitre==3.2.0]
     files: ^\.github/(workflows|actions)/.*\.ya?ml$
 - repo: https://github.com/python-jsonschema/check-jsonschema
   rev: 0.40.0
