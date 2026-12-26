@@ -72,6 +72,6 @@ repos:
     args:
     - --strict
 - repo: https://github.com/jdx/jactionlint
-  rev: v1.8.2
+  rev: v3.2.0
   hooks:
   - id: jactionlint
