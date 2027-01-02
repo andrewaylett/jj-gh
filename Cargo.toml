@@ -20,7 +20,7 @@ ureq = { version = "3", features = ["json", "platform-verifier"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
-tiny_http = "=0.12.2"
+tiny_http = "=0.12.4"
 
 [profile.release]
 lto = true
