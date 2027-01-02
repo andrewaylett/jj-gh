@@ -71,7 +71,7 @@ repos:
   - id: renovate-config-validator
     args:
     - --strict
-- repo: https://github.com/jdx/jactionlint
-  rev: v1.8.2
+- repo: https://github.com/jdx/arbitre
+  rev: v3.0.0
   hooks:
   - id: jactionlint
